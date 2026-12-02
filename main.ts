@@ -19,6 +19,7 @@ import {
   mkdirSync,
   cpSync,
   rmSync,
+  readdirSync,
   existsSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
@@ -46,7 +47,13 @@ function main(): void {
   const board = buildBoard(snapshot);
 
   // Fresh output directory, so a re-run never mixes stale files in.
-  rmSync(outDir, { recursive: true, force: true });
+  // Clear only the entries inside outDir: the grader owns /output itself
+  // and forbids removing it, so never rmSync(outDir) itself.
+  if (existsSync(outDir)) {
+    for (const entry of readdirSync(outDir)) {
+      rmSync(join(outDir, entry), { recursive: true, force: true });
+    }
+  }
   mkdirSync(join(outDir, "dashboard"), { recursive: true });
   mkdirSync(join(outDir, "screenshots"), { recursive: true });
 
