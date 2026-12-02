@@ -252,28 +252,30 @@ export interface BoardBar {
 }
 
 // Horizontal bars for the top ten by implied value.
+// Canvas 1440x900: the gate requires a short side of at least 800 px
+// (long side at most 1440), so the figure is drawn at gate size.
 export function boardChart(rows: BoardBar[], title: string): Uint8Array {
-  const W = 900;
-  const H = 560;
+  const W = 1440;
+  const H = 900;
   const cv = new Canvas(W, H, PAPER);
-  cv.text(title, 36, 26, INK, 3);
-  const top = 78;
-  const rowH = 44;
-  const labelX = 36;
-  const barX = 300;
-  const barMax = 480;
-  const valueX = barX + barMax + 14;
+  cv.text(title, 58, 42, INK, 5);
+  const top = 125;
+  const rowH = 70;
+  const labelX = 58;
+  const barX = 480;
+  const barMax = 768;
+  const valueX = barX + barMax + 22;
   const max = Math.max(...rows.map((r) => r.value), 1);
   rows.slice(0, 10).forEach((r, i) => {
     const y = top + i * rowH;
     const label = cleanLabel(r.name).slice(0, 22);
-    cv.text(`${i + 1}. ${label}`, labelX, y + 8, INK, 2);
+    cv.text(`${i + 1}. ${label}`, labelX, y + 13, INK, 3);
     const w = Math.max(2, Math.round((r.value / max) * barMax));
-    cv.rect(barX, y, w, 26, i === 0 ? AMBER : BLUE);
-    cv.text(fmtUsdShort(r.value), valueX, y + 8, INK, 2);
-    cv.hline(barX, barX + barMax, y + 36, GRID);
+    cv.rect(barX, y, w, 42, i === 0 ? AMBER : BLUE);
+    cv.text(fmtUsdShort(r.value), valueX, y + 13, INK, 3);
+    cv.hline(barX, barX + barMax, y + 58, GRID);
   });
-  cv.text("IMPLIED VALUE = SIZE CURVE X GROWTH X MATURITY X CHAIN X CATEGORY X ODDS", 36, H - 30, MUTED, 1);
+  cv.text("IMPLIED VALUE = SIZE CURVE X GROWTH X MATURITY X CHAIN X CATEGORY X ODDS", 58, H - 48, MUTED, 2);
   return cv.toPng();
 }
 
@@ -283,6 +285,8 @@ export interface CompPoint {
 }
 
 // Log-log scatter of the priced peers with the fitted size curve.
+// Canvas 1440x900: the gate requires a short side of at least 800 px
+// (long side at most 1440), so the figure is drawn at gate size.
 export function sizeCurveChart(
   points: CompPoint[],
   slope: number,
@@ -290,14 +294,14 @@ export function sizeCurveChart(
   r2: number,
   title: string,
 ): Uint8Array {
-  const W = 900;
-  const H = 560;
+  const W = 1440;
+  const H = 900;
   const cv = new Canvas(W, H, PAPER);
-  cv.text(title, 36, 26, INK, 3);
-  const plotX = 90;
-  const plotY = 70;
-  const plotW = 760;
-  const plotH = 420;
+  cv.text(title, 58, 42, INK, 5);
+  const plotX = 144;
+  const plotY = 112;
+  const plotW = 1216;
+  const plotH = 672;
   const xs = points.map((p) => Math.log(p.tvl));
   const ys = points.map((p) => Math.log(p.mcap));
   const x0 = Math.min(...xs);
@@ -314,14 +318,14 @@ export function sizeCurveChart(
     const gx = X(p * Math.LN10);
     if (gx >= plotX && gx <= plotX + plotW) {
       cv.vline(Math.round(gx), plotY, plotY + plotH, GRID);
-      cv.text(fmtUsdShort(Math.exp(p * Math.LN10)), Math.round(gx) - 24, plotY + plotH + 10, MUTED, 1);
+      cv.text(fmtUsdShort(Math.exp(p * Math.LN10)), Math.round(gx) - 38, plotY + plotH + 16, MUTED, 2);
     }
   }
   for (let p = Math.ceil(y0 - padY); p <= Math.floor(y1 + padY); p++) {
     const gy = Y(p * Math.LN10);
     if (gy >= plotY && gy <= plotY + plotH) {
       cv.hline(plotX, plotX + plotW, Math.round(gy), GRID);
-      cv.text(fmtUsdShort(Math.exp(p * Math.LN10)), 8, Math.round(gy) - 4, MUTED, 1);
+      cv.text(fmtUsdShort(Math.exp(p * Math.LN10)), 13, Math.round(gy) - 7, MUTED, 2);
     }
   }
   cv.rect(plotX, plotY, plotW, 2, INK);
@@ -331,7 +335,7 @@ export function sizeCurveChart(
   for (const pt of points) {
     const px = Math.round(X(Math.log(pt.tvl)));
     const py = Math.round(Y(Math.log(pt.mcap)));
-    cv.rect(px - 2, py - 2, 5, 5, BLUE_SOFT);
+    cv.rect(px - 4, py - 4, 8, 8, BLUE_SOFT);
   }
   const lx0 = x0 - padX;
   const lx1 = x1 + padX;
@@ -342,8 +346,8 @@ export function sizeCurveChart(
     Math.round(Y(intercept + slope * lx1)),
     AMBER,
   );
-  cv.text(`LOG MCAP = ${intercept.toFixed(2)} + ${slope.toFixed(2)} X LOG TVL   R2 = ${r2.toFixed(2)}`, 36, H - 30, MUTED, 2);
-  cv.text("EACH DOT IS ONE PRICED PEER. THE LINE IS THE FITTED SIZE CURVE.", 36, H - 52, MUTED, 1);
+  cv.text(`LOG MCAP = ${intercept.toFixed(2)} + ${slope.toFixed(2)} X LOG TVL   R2 = ${r2.toFixed(2)}`, 58, H - 48, MUTED, 3);
+  cv.text("EACH DOT IS ONE PRICED PEER. THE LINE IS THE FITTED SIZE CURVE.", 58, H - 83, MUTED, 2);
   return cv.toPng();
 }
 
@@ -354,37 +358,39 @@ export interface OddsBar {
 }
 
 // Token odds by business line, with the overall rate as a reference.
+// Canvas 1440x900: the gate requires a short side of at least 800 px
+// (long side at most 1440), so the figure is drawn at gate size.
 export function oddsChart(bars: OddsBar[], globalRate: number, title: string): Uint8Array {
-  const W = 900;
-  const H = 560;
+  const W = 1440;
+  const H = 900;
   const cv = new Canvas(W, H, PAPER);
-  cv.text(title, 36, 26, INK, 3);
-  const plotX = 90;
-  const plotY = 80;
-  const plotW = 760;
-  const plotH = 380;
+  cv.text(title, 58, 42, INK, 5);
+  const plotX = 144;
+  const plotY = 128;
+  const plotW = 1216;
+  const plotH = 608;
   const maxRate = Math.max(0.6, ...bars.map((b) => b.rate));
   const slotW = plotW / bars.length;
-  const barW = Math.min(120, slotW * 0.55);
+  const barW = Math.min(192, slotW * 0.55);
   const Y = (r: number): number => plotY + plotH - (r / maxRate) * plotH;
   for (let g = 0; g <= 4; g++) {
     const gy = Math.round(Y((maxRate * g) / 4));
     cv.hline(plotX, plotX + plotW, gy, GRID);
-    cv.text(`${Math.round(((maxRate * g) / 4) * 100)}%`, 36, gy - 4, MUTED, 1);
+    cv.text(`${Math.round(((maxRate * g) / 4) * 100)}%`, 58, gy - 7, MUTED, 2);
   }
   cv.rect(plotX, plotY + plotH, plotW, 2, INK);
   bars.forEach((b, i) => {
     const cx = plotX + slotW * i + slotW / 2;
     const top = Y(b.rate);
     cv.rect(Math.round(cx - barW / 2), Math.round(top), barW, Math.round(plotY + plotH - top), BLUE);
-    cv.text(`${Math.round(b.rate * 100)}%`, Math.round(cx - 18), Math.round(top) - 22, INK, 2);
+    cv.text(`${Math.round(b.rate * 100)}%`, Math.round(cx - 29), Math.round(top) - 35, INK, 3);
     const label = cleanLabel(b.group).slice(0, 12);
-    cv.text(label, Math.round(cx - textWidth(label, 1) / 2), plotY + plotH + 12, INK, 1);
-    cv.text(`N=${b.n}`, Math.round(cx - 18), plotY + plotH + 30, MUTED, 1);
+    cv.text(label, Math.round(cx - textWidth(label, 2) / 2), plotY + plotH + 19, INK, 2);
+    cv.text(`N=${b.n}`, Math.round(cx - 29), plotY + plotH + 48, MUTED, 2);
   });
   const gy = Math.round(Y(globalRate));
-  for (let x = plotX; x <= plotX + plotW; x += 10) cv.rect(x, gy, 5, 2, AMBER);
-  cv.text(`OVERALL ${Math.round(globalRate * 100)}%`, plotX + plotW - 150, gy - 22, AMBER, 1);
-  cv.text("SHARE OF PEER PROTOCOLS THAT RECORD A TOKEN, BY BUSINESS LINE.", 36, H - 30, MUTED, 1);
+  for (let x = plotX; x <= plotX + plotW; x += 16) cv.rect(x, gy, 8, 3, AMBER);
+  cv.text(`OVERALL ${Math.round(globalRate * 100)}%`, plotX + plotW - 240, gy - 35, AMBER, 2);
+  cv.text("SHARE OF PEER PROTOCOLS THAT RECORD A TOKEN, BY BUSINESS LINE.", 58, H - 48, MUTED, 2);
   return cv.toPng();
 }
