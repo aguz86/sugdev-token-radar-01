@@ -4,17 +4,56 @@
 [![rank](https://make.fun/badge/token-radar-01/aguz86/sugdev-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/aguz86/sugdev-token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Build the best token launch radar. It reads a sealed snapshot of every protocol and writes a web dashboard that ranks the protocols with no token yet by what their launch would be worth, each with the steps to farm it.
-
-The radar-2 model scores every pre-token protocol from the snapshot's own figures only: TVL, seven-day growth (a rally rewarded twice as hard as a dip is punished), an age sweet spot that peaks at two years, chain diversity, and a category weight. It covers all 40 watchlist protocols plus every other rankable pre-token protocol below the floor — 226 rows — and sets live-token protocols aside with their market caps shown, never mixed into the ranking.
+A token launch radar that ranks 226 pre-token protocols by fitted implied value, each with a six-step farm plan.
 
 ## Run it
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input /path/to/snapshot.json
+MAKEFUN_OUTPUT_DIR=out node main.ts --input input/snapshot.json
 ```
 
-Requires Node.js 22.18 or later. No dependencies: standard library only.
+Without `--input` it reads `/input/snapshot.json`, and without
+`MAKEFUN_OUTPUT_DIR` it writes `/output`. Node 22 or later, standard
+library only, no network. The run is deterministic: the same snapshot
+bytes always produce the same output bytes.
+
+## The model (radar-2)
+
+`implied = round(TVL × 0.22 × growth × maturity × chain × category)`
+
+- **Growth** — the seven-day TVL change, clamped to −50%..+200%. Rises
+  count 0.8 per point, falls 0.4: a +200% week earns 2.60×, a −50% week
+  costs 0.80×.
+- **Maturity** — an age sweet spot: under 90 days 0.75 → 0.90 with age;
+  90 days to 2 years 0.90 → 1.10; 2 to 4 years 1.10 → 0.85; past 4 years
+  0.85; unknown age 0.95.
+- **Chain** — 1 + 3% per extra chain, up to five extra chains.
+- **Category** — token-native lines (Dexs, Lending, Yield, Derivatives,
+  Liquid Staking and kin) 1.10; curators, RWA, basis trading and
+  prediction 1.05; bridges and chains 0.90; everything else 1.00.
+
+Every figure comes from the sealed snapshot. No protocol is named in the
+model, and nothing is hardcoded by name.
+
+## The board
+
+226 rows: the whole 40-protocol watchlist plus 186 early finds — pre-token
+protocols below the $50M floor that are not exchanges and not versioned
+renames. That is the honest maximum the snapshot supports: 342 protocols
+record no token, minus 42 exchanges, minus 11 versioned names, minus the
+63 above the floor that are wrapped or bridged products of tokens that
+already trade. The 24 largest live tokens are set aside in their own view,
+not ranked.
+
+Each row carries six farm steps with what they cost and how long they
+take, built from the protocol's own category, chains and age.
+
+## What it is not
+
+An implied value is this entry's own claim about what a launch would be
+worth if the protocol's record stayed as it is — never a prediction that
+a token will be issued, or when. A protocol is described as recording no
+token, never as having none.
 
 ---
 
