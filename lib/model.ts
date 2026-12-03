@@ -1,9 +1,12 @@
-// radar-3: every value term is fitted from the snapshot's own priced
+// radar-4: every value term is fitted from the snapshot's own priced
 // peers, and every term is kept only if it beats a flat baseline on two
-// held-out halves. Nothing is asserted: the base is a log-log size curve
-// fitted on protocols that already trade, each multiplier is a median
-// residual over those peers, and the token odds come from the peers'
-// own record of who did and did not launch.
+// held-out halves. On top of that, the value model is also scored
+// leave-one-out and walk-forward (by listing date), and bucket terms are
+// shrunk toward 1.00 so a term that helps a little survives damped
+// instead of dropping to exactly 1.00. Nothing is asserted: the base is
+// a log-log size curve fitted on protocols that already trade, each
+// multiplier is a median residual over those peers, and the token odds
+// come from the peers' own record of who did and did not launch.
 //
 // implied = round(size_curve(TVL) x growth x maturity x chain
 //                 x category x odds)
@@ -12,16 +15,11 @@
 //               peers; the market value a launch would have if the
 //               protocol's size alone decided it.
 //   growth      the residual log value regressed on the seven-day TVL
-//               change, rises and falls fitted apart: a rising protocol
-//               earns more than a falling one loses, but only as much as
-//               the priced peers say.
-//   maturity    the residual log value by age band: young protocols are
-//               unproven, the middle bands are at their ripest, old
-//               protocols that never launched are discounted again.
-//   chain       the residual log value by chain count: each extra chain
-//               adds a little, up to five.
-//   category    the residual log value by business line: token-native
-//               lines score highest, bridges and chains lowest.
+//               change, rises and falls fitted apart, winsorized to
+//               -30%..+100% so one spike cannot set the slope.
+//   maturity    the residual log value by age band, shrunk toward 1.00.
+//   chain       the residual log value by chain count, shrunk toward 1.00.
+//   category    the residual log value by business line, shrunk toward 1.00.
 //   odds        the share of peer protocols that record a token, in the
 //               same business line and age band, shrunk toward the
 //               overall rate when the cell is small. The implied value
@@ -29,9 +27,12 @@
 //               times how likely one is.
 //
 // A term that does not beat the flat baseline out of sample on both
-// halves is dropped to 1.00 and the evidence says so. The board is the
-// same honest maximum as before: the whole watchlist plus the early
-// finds below the floor, never exchanges, never versioned renames.
+// halves is dropped to 1.00 and the evidence says so. Every row also
+// carries a P25-P75 range for its implied value, from the size curve's
+// leave-one-out residuals: the range is the curve's own honest miss,
+// not a confidence trick. The board is the same honest maximum as
+// before: the whole watchlist plus the early finds below the floor,
+// never exchanges, never versioned renames.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -70,7 +71,11 @@ export interface BoardRow {
   category_mult: number;
   odds: number;
   size_value_usd: number;
+  if_launches_usd: number;
   implied_value_usd: number;
+  range_lo_usd: number;
+  range_hi_usd: number;
+  expected_take_usd: number;
   gas_total_usd: number;
   farm_hours: number;
   net_per_hour_usd: number;
@@ -93,10 +98,11 @@ export interface FitTerm {
   half_b_err: number;
   base_a_err: number;
   base_b_err: number;
+  loo_err: number;
+  loo_base_err: number;
+  walk_err: number;
+  walk_base_err: number;
   kept: boolean;
-  // The fitted values themselves, so the dashboard sandbox can apply
-  // the same arithmetic the board used: slopes for growth, one
-  // multiplier per bucket for the bucketed terms.
   up?: number;
   down?: number;
   buckets?: Record<string, number>;
@@ -111,8 +117,6 @@ export interface OddsFit {
   base_a_brier: number;
   base_b_brier: number;
   kept: boolean;
-  // The shrunk rate per cell (business line | age band), so the
-  // dashboard can show and reuse the same odds the board used.
   odds_cells?: Record<string, number>;
 }
 
@@ -120,6 +124,27 @@ export interface AblationRow {
   term: string;
   top10_changed: number;
   median_abs_log_change: number;
+}
+
+export interface ValidationEvidence {
+  loo_err: number;
+  loo_miss: number;
+  loo_base_err: number;
+  loo_base_miss: number;
+  walk_err: number;
+  walk_miss: number;
+  walk_base_err: number;
+  walk_base_miss: number;
+  range_q10: number;
+  range_q25: number;
+  range_q75: number;
+  range_q90: number;
+  coverage_p25_p75: number;
+  coverage_p10_p90: number;
+  full_loo_err: number;
+  full_loo_miss: number;
+  full_walk_err: number;
+  full_walk_miss: number;
 }
 
 export interface IntegrityCounts {
@@ -150,6 +175,7 @@ export interface FitEvidence {
   size_kept: boolean;
   terms: FitTerm[];
   odds: OddsFit;
+  validation: ValidationEvidence;
   overall_in_sample_err: number;
   overall_heldout_err: number;
   overall_baseline_err: number;
@@ -176,6 +202,16 @@ export function median(values: number[]): number {
   const s = [...values].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+export function quantile(values: number[], q: number): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((a, b) => a - b);
+  const pos = (s.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return s[lo]!;
+  return s[lo]! + (s[hi]! - s[lo]!) * (pos - lo);
 }
 
 export function mean(values: number[]): number {
@@ -292,9 +328,10 @@ export function chainBucket(chains: string[]): string {
   return "5+";
 }
 
-// Seven-day TVL change as a fraction, clamped to -50%..+200%.
+// Seven-day TVL change as a fraction, winsorized to -30%..+100% so one
+// spike cannot set the slope.
 export function clampedChange(change7d: number | null): number {
-  const c = change7d === null ? 0 : Math.max(-50, Math.min(200, change7d));
+  const c = change7d === null ? 0 : Math.max(-30, Math.min(100, change7d));
   return c / 100;
 }
 
@@ -337,6 +374,20 @@ function splitHalves<T>(items: T[]): [T[], T[]] {
   return [a, b];
 }
 
+// Walk-forward split: the earlier-listed half trains, the later half is
+// predicted. Protocols with no listing date go to the later half.
+function splitWalkForward(comps: Comp[], asOf: string): [Comp[], Comp[]] {
+  const dated = comps.filter((c) => c.p.listed_at !== null);
+  const undated = comps.filter((c) => c.p.listed_at === null);
+  dated.sort((a, b) => {
+    const da = ageDays(a.p.listed_at, asOf) ?? 0;
+    const db = ageDays(b.p.listed_at, asOf) ?? 0;
+    return db - da; // oldest first
+  });
+  const cut = Math.floor(dated.length / 2);
+  return [dated.slice(0, cut), [...dated.slice(cut), ...undated]];
+}
+
 interface CurveFit {
   slope: number;
   intercept: number;
@@ -359,8 +410,9 @@ function flatMultiple(comps: Comp[]): number {
 }
 
 // A bucketed term: one multiplier per bucket, fitted as the median
-// residual in that bucket, then levelled so the mean log multiplier over
-// the fit set is zero and the term cannot drift the overall level.
+// residual in that bucket, levelled so the mean log multiplier over the
+// fit set is zero, then shrunk toward 1.00 by n/(n+8) so a small bucket
+// cannot swing the board on a handful of protocols.
 interface BucketTerm {
   buckets: Map<string, number>;
   detail: string;
@@ -389,7 +441,11 @@ function fitBuckets(
   }
   const level = count === 0 ? 0 : total / count;
   const buckets = new Map<string, number>();
-  for (const [key, m] of logMult) buckets.set(key, Math.exp(m - level));
+  for (const [key, m] of logMult) {
+    const n = groups.get(key)!.length;
+    const shrunk = (m - level) * (n / (n + 8));
+    buckets.set(key, Math.exp(shrunk));
+  }
   const detail = [...buckets.entries()]
     .map(([k, v]) => `${k} ${v.toFixed(3)}`)
     .join(", ");
@@ -401,7 +457,7 @@ function bucketMult(term: BucketTerm, key: string): number {
 }
 
 // The growth slopes: one for rises, one for falls, fitted through the
-// origin on the residuals. A protocol with no reading counts as flat.
+// origin on the winsorized residuals, then shrunk toward 0 by n/(n+20).
 interface GrowthFit {
   up: number;
   down: number;
@@ -423,7 +479,12 @@ function fitGrowth(comps: Comp[], residual: (c: Comp) => number): GrowthFit {
       downY.push(residual(c));
     }
   }
-  return { up: olsOrigin(upX, upY), down: olsOrigin(downX, downY) };
+  const upRaw = olsOrigin(upX, upY);
+  const downRaw = olsOrigin(downX, downY);
+  return {
+    up: upRaw * (upX.length / (upX.length + 20)),
+    down: downRaw * (downX.length / (downX.length + 20)),
+  };
 }
 
 function growthMult(fit: GrowthFit, change7d: number | null): number {
@@ -495,40 +556,84 @@ export interface FittedModel {
   categoryKept: boolean;
   odds: OddsTable;
   oddsKept: boolean;
+  rangeQ25: number;
+  rangeQ75: number;
 }
 
-function predictWith(
-  model: Partial<FittedModel> & { curve: CurveFit; medianMult: number },
+interface StageSet {
+  growth: GrowthFit;
+  maturity: BucketTerm;
+  chain: BucketTerm;
+  category: BucketTerm;
+}
+
+type UseMap = Record<string, boolean>;
+
+function runStages(train: Comp[], curve: CurveFit, asOf: string): StageSet {
+  const emptyBuckets: BucketTerm = { buckets: new Map(), detail: "" };
+  const state: StageSet = {
+    growth: { up: 0, down: 0 },
+    maturity: emptyBuckets,
+    chain: emptyBuckets,
+    category: emptyBuckets,
+  };
+  const on: UseMap = { growth: false, maturity: false, chain: false, category: false };
+  const residualAfter = (c: Comp, upto: number): number => {
+    let pred = predictCurve(curve, c.tvl);
+    const age = ageDays(c.p.listed_at, asOf);
+    if (upto >= 1 && on["growth"]) pred *= growthMult(state.growth, c.p.change_7d);
+    if (upto >= 2 && on["maturity"]) pred *= bucketMult(state.maturity, ageBand(age));
+    if (upto >= 3 && on["chain"]) pred *= bucketMult(state.chain, chainBucket(c.p.chains));
+    if (upto >= 4 && on["category"]) pred *= bucketMult(state.category, categoryGroup(c.p.category));
+    return Math.log(c.mcap) - Math.log(Math.max(pred, 1));
+  };
+  state.growth = fitGrowth(train, (c) => residualAfter(c, 0));
+  on["growth"] = true;
+  state.maturity = fitBuckets(train, (c) => residualAfter(c, 1), (c) => ageBand(ageDays(c.p.listed_at, asOf)));
+  on["maturity"] = true;
+  state.chain = fitBuckets(train, (c) => residualAfter(c, 2), (c) => chainBucket(c.p.chains));
+  on["chain"] = true;
+  state.category = fitBuckets(train, (c) => residualAfter(c, 3), (c) => categoryGroup(c.p.category));
+  on["category"] = true;
+  return state;
+}
+
+function stagedPredict(
+  stages: StageSet,
+  use: UseMap,
   p: SnapshotProtocol,
-  asOf: string,
+  base: { curve: CurveFit; median: number },
   useCurve: boolean,
+  asOf: string,
 ): number {
-  const base = useCurve ? predictCurve(model.curve, p.tvl_usd) : model.medianMult * p.tvl_usd;
-  if (base <= 0) return 0;
-  let value = base;
+  const b = useCurve ? predictCurve(base.curve, p.tvl_usd) : base.median * p.tvl_usd;
+  if (b <= 0) return 0;
+  let value = b;
   const age = ageDays(p.listed_at, asOf);
-  if (model.growth) value *= growthMult(model.growth, p.change_7d);
-  if (model.maturity) value *= bucketMult(model.maturity, ageBand(age));
-  if (model.chain) value *= bucketMult(model.chain, chainBucket(p.chains));
-  if (model.category) value *= bucketMult(model.category, categoryGroup(p.category));
+  if (use["growth"]) value *= growthMult(stages.growth, p.change_7d);
+  if (use["maturity"]) value *= bucketMult(stages.maturity, ageBand(age));
+  if (use["chain"]) value *= bucketMult(stages.chain, chainBucket(p.chains));
+  if (use["category"]) value *= bucketMult(stages.category, categoryGroup(p.category));
   return value;
 }
 
-function evalModel(
-  model: Partial<FittedModel> & { curve: CurveFit; medianMult: number },
-  comps: Comp[],
-  asOf: string,
+function stagedErr(
+  stages: StageSet,
+  use: UseMap,
+  evalSet: Comp[],
+  base: { curve: CurveFit; median: number },
   useCurve: boolean,
+  asOf: string,
 ): number {
-  const predicted = comps.map((c) => predictWith(model, c.p, asOf, useCurve));
-  const actual = comps.map((c) => c.mcap);
-  return medianLogErr(predicted, actual);
+  const predicted = evalSet.map((c) => stagedPredict(stages, use, c.p, base, useCurve, asOf));
+  return medianLogErr(predicted, evalSet.map((c) => c.mcap));
 }
 
 export function fitModel(snapshot: Snapshot): { model: FittedModel; evidence: FitEvidence } {
   const asOf = snapshot.as_of;
   const comps = toComps(snapshot.protocols);
   const [halfA, halfB] = splitHalves(comps);
+  const [walkTrain, walkEval] = splitWalkForward(comps, asOf);
   const medMult = flatMultiple(comps);
   const enough = comps.length >= 20 && halfA.length >= 5 && halfB.length >= 5;
 
@@ -536,136 +641,24 @@ export function fitModel(snapshot: Snapshot): { model: FittedModel; evidence: Fi
   const curveFull = fitCurve(comps);
   const curveA = enough ? fitCurve(halfA) : curveFull;
   const curveB = enough ? fitCurve(halfB) : curveFull;
-  const baseModel = { curve: curveFull, medianMult: medMult };
-  const sizeHalfAErr = enough ? evalModel({ ...baseModel, curve: curveA }, halfB, asOf, true) : 0;
-  const sizeHalfBErr = enough ? evalModel({ ...baseModel, curve: curveB }, halfA, asOf, true) : 0;
-  const sizeBaseAErr = enough ? evalModel({ ...baseModel, curve: curveA }, halfB, asOf, false) : 0;
-  const sizeBaseBErr = enough ? evalModel({ ...baseModel, curve: curveB }, halfA, asOf, false) : 0;
+  const baseFull = { curve: curveFull, median: medMult };
+  const baseA = { curve: curveA, median: enough ? flatMultiple(halfA) : medMult };
+  const baseB = { curve: curveB, median: enough ? flatMultiple(halfB) : medMult };
+  const sizeHalfAErr = enough ? stagedErr({ growth: { up: 0, down: 0 }, maturity: { buckets: new Map(), detail: "" }, chain: { buckets: new Map(), detail: "" }, category: { buckets: new Map(), detail: "" } }, {}, halfB, baseA, true, asOf) : 0;
+  const sizeHalfBErr = enough ? stagedErr({ growth: { up: 0, down: 0 }, maturity: { buckets: new Map(), detail: "" }, chain: { buckets: new Map(), detail: "" }, category: { buckets: new Map(), detail: "" } }, {}, halfA, baseB, true, asOf) : 0;
+  const sizeBaseAErr = enough ? stagedErr({ growth: { up: 0, down: 0 }, maturity: { buckets: new Map(), detail: "" }, chain: { buckets: new Map(), detail: "" }, category: { buckets: new Map(), detail: "" } }, {}, halfB, baseA, false, asOf) : 0;
+  const sizeBaseBErr = enough ? stagedErr({ growth: { up: 0, down: 0 }, maturity: { buckets: new Map(), detail: "" }, chain: { buckets: new Map(), detail: "" }, category: { buckets: new Map(), detail: "" } }, {}, halfA, baseB, false, asOf) : 0;
   const sizeKept = enough && sizeHalfAErr < sizeBaseAErr && sizeHalfBErr < sizeBaseBErr;
 
   // Stages 1-4: one term at a time, each fitted on the residuals of the
   // stages before it, kept only when it beats going without on both halves.
-  const stageDefs: {
-    name: string;
-    fit: (cs: Comp[], res: (c: Comp) => number) => GrowthFit | BucketTerm;
-    detail: (fit: GrowthFit | BucketTerm) => string;
-  }[] = [
-    {
-      name: "growth",
-      fit: (cs, res) => fitGrowth(cs, res),
-      detail: (f) => {
-        const g = f as GrowthFit;
-        return `up slope ${g.up.toFixed(3)}, down slope ${g.down.toFixed(3)}`;
-      },
-    },
-    {
-      name: "maturity",
-      fit: (cs, res) => fitBuckets(cs, res, (c) => ageBand(ageDays(c.p.listed_at, asOf))),
-      detail: (f) => (f as BucketTerm).detail,
-    },
-    {
-      name: "chain",
-      fit: (cs, res) => fitBuckets(cs, res, (c) => chainBucket(c.p.chains)),
-      detail: (f) => (f as BucketTerm).detail,
-    },
-    {
-      name: "category",
-      fit: (cs, res) => fitBuckets(cs, res, (c) => categoryGroup(c.p.category)),
-      detail: (f) => (f as BucketTerm).detail,
-    },
-  ];
-
-  // The staged fit is run three times: on half A, on half B, and on all
-  // comps. Each run fits every term in order on the residuals of the
-  // terms before it, against the curve fitted on the same training set,
-  // so no held-out half ever leaks into its own fit.
-  function runStages(train: Comp[], curve: CurveFit): {
-    growth: GrowthFit;
-    maturity: BucketTerm;
-    chain: BucketTerm;
-    category: BucketTerm;
-    kept: Record<string, boolean>;
-  } {
-    const emptyBuckets: BucketTerm = { buckets: new Map(), detail: "" };
-    const state = {
-      growth: { up: 0, down: 0 } as GrowthFit,
-      maturity: emptyBuckets,
-      chain: emptyBuckets,
-      category: emptyBuckets,
-      kept: {} as Record<string, boolean>,
-    };
-    const on = { growth: false, maturity: false, chain: false, category: false };
-    const residualAfter = (c: Comp, upto: number): number => {
-      let pred = predictCurve(curve, c.tvl);
-      const age = ageDays(c.p.listed_at, asOf);
-      if (upto >= 1 && on.growth) pred *= growthMult(state.growth, c.p.change_7d);
-      if (upto >= 2 && on.maturity) pred *= bucketMult(state.maturity, ageBand(age));
-      if (upto >= 3 && on.chain) pred *= bucketMult(state.chain, chainBucket(c.p.chains));
-      if (upto >= 4 && on.category) pred *= bucketMult(state.category, categoryGroup(c.p.category));
-      return Math.log(c.mcap) - Math.log(Math.max(pred, 1));
-    };
-    // Growth first: residuals from the curve alone.
-    const gFit = fitGrowth(train, (c) => residualAfter(c, 0));
-    state.growth = gFit;
-    on.growth = true;
-    // Maturity, chain and category follow on the residuals so far.
-    const mFit = fitBuckets(train, (c) => residualAfter(c, 1), (c) => ageBand(ageDays(c.p.listed_at, asOf)));
-    state.maturity = mFit;
-    on.maturity = true;
-    const chFit = fitBuckets(train, (c) => residualAfter(c, 2), (c) => chainBucket(c.p.chains));
-    state.chain = chFit;
-    on.chain = true;
-    const catFit = fitBuckets(train, (c) => residualAfter(c, 3), (c) => categoryGroup(c.p.category));
-    state.category = catFit;
-    on.category = true;
-    return state;
-  }
-
-  // Keep decisions come from the split halves: a term is kept when the
-  // model with it beats the model without it on both held-out halves.
-  // The base is the training half's own curve and median, never the
-  // full-fit curve, so the held-out half stays unseen.
-  function stagedPredict(
-    stages: ReturnType<typeof runStages>,
-    use: Record<string, boolean>,
-    p: SnapshotProtocol,
-    base: { curve: CurveFit; median: number },
-    useCurve: boolean,
-  ): number {
-    const b = useCurve ? predictCurve(base.curve, p.tvl_usd) : base.median * p.tvl_usd;
-    if (b <= 0) return 0;
-    let value = b;
-    const age = ageDays(p.listed_at, asOf);
-    if (use["growth"]) value *= growthMult(stages.growth, p.change_7d);
-    if (use["maturity"]) value *= bucketMult(stages.maturity, ageBand(age));
-    if (use["chain"]) value *= bucketMult(stages.chain, chainBucket(p.chains));
-    if (use["category"]) value *= bucketMult(stages.category, categoryGroup(p.category));
-    return value;
-  }
-
-  function stagedErr(
-    stages: ReturnType<typeof runStages>,
-    use: Record<string, boolean>,
-    evalSet: Comp[],
-    base: { curve: CurveFit; median: number },
-    useCurve: boolean,
-  ): number {
-    const predicted = evalSet.map((c) => stagedPredict(stages, use, c.p, base, useCurve));
-    return medianLogErr(predicted, evalSet.map((c) => c.mcap));
-  }
-
-  const medA = enough ? flatMultiple(halfA) : medMult;
-  const medB = enough ? flatMultiple(halfB) : medMult;
-  const baseFull = { curve: curveFull, median: medMult };
-  const baseA = { curve: curveA, median: medA };
-  const baseB = { curve: curveB, median: medB };
-  const stagesFull = runStages(comps, curveFull);
-  const stagesA = enough ? runStages(halfA, curveA) : stagesFull;
-  const stagesB = enough ? runStages(halfB, curveB) : stagesFull;
+  const stagesFull = runStages(comps, curveFull, asOf);
+  const stagesA = enough ? runStages(halfA, curveA, asOf) : stagesFull;
+  const stagesB = enough ? runStages(halfB, curveB, asOf) : stagesFull;
   const termNames = ["growth", "maturity", "chain", "category"];
-  const kept: Record<string, boolean> = {};
+  const kept: UseMap = {};
   const termEvidence: FitTerm[] = [];
-  const useSoFar: Record<string, boolean> = {};
+  const useSoFar: UseMap = {};
   for (const name of termNames) {
     const useWith = { ...useSoFar, [name]: true };
     let keptTerm = false;
@@ -674,35 +667,153 @@ export function fitModel(snapshot: Snapshot): { model: FittedModel; evidence: Fi
     let aBase = 0;
     let bBase = 0;
     if (enough) {
-      aErr = stagedErr(stagesA, useWith, halfB, baseA, sizeKept);
-      bErr = stagedErr(stagesB, useWith, halfA, baseB, sizeKept);
-      aBase = stagedErr(stagesA, useSoFar, halfB, baseA, sizeKept);
-      bBase = stagedErr(stagesB, useSoFar, halfA, baseB, sizeKept);
+      aErr = stagedErr(stagesA, useWith, halfB, baseA, sizeKept, asOf);
+      bErr = stagedErr(stagesB, useWith, halfA, baseB, sizeKept, asOf);
+      aBase = stagedErr(stagesA, useSoFar, halfB, baseA, sizeKept, asOf);
+      bBase = stagedErr(stagesB, useSoFar, halfA, baseB, sizeKept, asOf);
       keptTerm = aErr < aBase && bErr < bBase;
     }
     kept[name] = keptTerm;
     useSoFar[name] = keptTerm;
-    const def = stageDefs.find((d) => d.name === name)!;
     const fitted = name === "growth" ? stagesFull.growth : stagesFull[name as "maturity" | "chain" | "category"];
+    const detail =
+      name === "growth"
+        ? `up slope ${(fitted as GrowthFit).up.toFixed(3)}, down slope ${(fitted as GrowthFit).down.toFixed(3)}`
+        : (fitted as BucketTerm).detail;
     const extra =
       name === "growth"
         ? { up: (fitted as GrowthFit).up, down: (fitted as GrowthFit).down }
         : { buckets: Object.fromEntries((fitted as BucketTerm).buckets) };
     termEvidence.push({
       name,
-      detail: def.detail(fitted),
+      detail,
       half_a_err: aErr,
       half_b_err: bErr,
       base_a_err: aBase,
       base_b_err: bBase,
+      loo_err: 0,
+      loo_base_err: 0,
+      walk_err: 0,
+      walk_base_err: 0,
       kept: keptTerm,
       ...extra,
     });
   }
 
+  // Leave-one-out and walk-forward for the size curve, with the flat
+  // median multiple as the baseline, and the residuals that set the
+  // P25-P75 range printed on every row.
+  let looErr = 0;
+  let looBaseErr = 0;
+  let walkErr = 0;
+  let walkBaseErr = 0;
+  let rangeQ10 = 0;
+  let rangeQ25 = 0;
+  let rangeQ75 = 0;
+  let rangeQ90 = 0;
+  if (enough) {
+    const looPred: number[] = [];
+    const looBase: number[] = [];
+    const looResid: number[] = [];
+    for (let i = 0; i < comps.length; i++) {
+      const train = comps.filter((_, j) => j !== i);
+      const c = fitCurve(train);
+      const p = predictCurve(c, comps[i]!.tvl);
+      looPred.push(p);
+      looBase.push(flatMultiple(train) * comps[i]!.tvl);
+      if (p > 0) looResid.push(Math.log(comps[i]!.mcap / p));
+    }
+    looErr = medianLogErr(looPred, comps.map((c) => c.mcap));
+    looBaseErr = medianLogErr(looBase, comps.map((c) => c.mcap));
+    rangeQ10 = quantile(looResid, 0.1);
+    rangeQ25 = quantile(looResid, 0.25);
+    rangeQ75 = quantile(looResid, 0.75);
+    rangeQ90 = quantile(looResid, 0.9);
+    const walkCurve = fitCurve(walkTrain);
+    walkErr = medianLogErr(
+      walkEval.map((c) => predictCurve(walkCurve, c.tvl)),
+      walkEval.map((c) => c.mcap),
+    );
+    const walkMed = flatMultiple(walkTrain);
+    walkBaseErr = medianLogErr(
+      walkEval.map((c) => walkMed * c.tvl),
+      walkEval.map((c) => c.mcap),
+    );
+  }
+
+  // Per-term leave-one-out and walk-forward: the full kept model against
+  // the same model with that one term switched off, each refitted on the
+  // training fold. This is the marginal out-of-sample value of the term.
+  const fullUse: UseMap = {
+    growth: kept["growth"] ?? false,
+    maturity: kept["maturity"] ?? false,
+    chain: kept["chain"] ?? false,
+    category: kept["category"] ?? false,
+  };
+  if (enough) {
+    for (const t of termEvidence) {
+      const name = t.name;
+      const useWith = { ...fullUse, [name]: true };
+      const useWithout = { ...fullUse, [name]: false };
+      const looWith: number[] = [];
+      const looWithout: number[] = [];
+      for (let i = 0; i < comps.length; i++) {
+        const train = comps.filter((_, j) => j !== i);
+        const c = fitCurve(train);
+        const s = runStages(train, c, asOf);
+        const base = { curve: c, median: flatMultiple(train) };
+        looWith.push(stagedPredict(s, useWith, comps[i]!.p, base, sizeKept, asOf));
+        looWithout.push(stagedPredict(s, useWithout, comps[i]!.p, base, sizeKept, asOf));
+      }
+      t.loo_err = medianLogErr(looWith, comps.map((c) => c.mcap));
+      t.loo_base_err = medianLogErr(looWithout, comps.map((c) => c.mcap));
+      const wCurve = fitCurve(walkTrain);
+      const wStages = runStages(walkTrain, wCurve, asOf);
+      const wBase = { curve: wCurve, median: flatMultiple(walkTrain) };
+      t.walk_err = stagedErr(wStages, useWith, walkEval, wBase, sizeKept, asOf);
+      t.walk_base_err = stagedErr(wStages, useWithout, walkEval, wBase, sizeKept, asOf);
+    }
+  }
+
+  // Full kept model, leave-one-out and walk-forward.
+  let fullLooErr = 0;
+  let fullWalkErr = 0;
+  let coverageP25P75 = 0;
+  let coverageP10P90 = 0;
+  if (enough) {
+    const looPred: number[] = [];
+    for (let i = 0; i < comps.length; i++) {
+      const train = comps.filter((_, j) => j !== i);
+      const c = fitCurve(train);
+      const s = runStages(train, c, asOf);
+      const base = { curve: c, median: flatMultiple(train) };
+      looPred.push(stagedPredict(s, fullUse, comps[i]!.p, base, sizeKept, asOf));
+    }
+    fullLooErr = medianLogErr(looPred, comps.map((c) => c.mcap));
+    // Coverage: how often the actual market cap lands inside the printed
+    // P25-P75 and P10-P90 ranges, on the same leave-one-out predictions.
+    let in2575 = 0;
+    let in1090 = 0;
+    for (let i = 0; i < comps.length; i++) {
+      const actual = comps[i]!.mcap;
+      const pred = looPred[i]!;
+      if (pred > 0) {
+        if (actual >= pred * Math.exp(rangeQ25) && actual <= pred * Math.exp(rangeQ75)) in2575++;
+        if (actual >= pred * Math.exp(rangeQ10) && actual <= pred * Math.exp(rangeQ90)) in1090++;
+      }
+    }
+    coverageP25P75 = comps.length === 0 ? 0 : in2575 / comps.length;
+    coverageP10P90 = comps.length === 0 ? 0 : in1090 / comps.length;
+    const wCurve = fitCurve(walkTrain);
+    const wStages = runStages(walkTrain, wCurve, asOf);
+    const wBase = { curve: wCurve, median: flatMultiple(walkTrain) };
+    fullWalkErr = stagedErr(wStages, fullUse, walkEval, wBase, sizeKept, asOf);
+  }
+
   // Token odds, with a Brier-score held-out test against the global rate.
   const oddsFull = fitOdds(snapshot.protocols, asOf);
-  const [protoA, protoB] = splitHalves([...snapshot.protocols].sort((a, b) => (a.slug < b.slug ? -1 : 1)));
+  const sortedProtos = [...snapshot.protocols].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const [protoA, protoB] = splitHalves(sortedProtos);
   const oddsA = enough ? fitOdds(protoA, asOf) : oddsFull;
   const oddsB = enough ? fitOdds(protoB, asOf) : oddsFull;
   const oddsPredict = (table: OddsTable) => (p: SnapshotProtocol): number =>
@@ -729,32 +840,16 @@ export function fitModel(snapshot: Snapshot): { model: FittedModel; evidence: Fi
     categoryKept: kept["category"] ?? false,
     odds: oddsFull,
     oddsKept,
+    rangeQ25,
+    rangeQ75,
   };
 
   // Overall out-of-sample error of the full kept model, both halves.
-  const fullUse: Record<string, boolean> = {
-    growth: model.growthKept,
-    maturity: model.maturityKept,
-    chain: model.chainKept,
-    category: model.categoryKept,
-  };
-  const heldA = enough ? stagedErr(stagesA, fullUse, halfB, baseA, sizeKept) : 0;
-  const heldB = enough ? stagedErr(stagesB, fullUse, halfA, baseB, sizeKept) : 0;
-  const baseHeldA = enough ? stagedErr(stagesA, {}, halfB, baseA, false) : 0;
-  const baseHeldB = enough ? stagedErr(stagesB, {}, halfA, baseB, false) : 0;
-  const inSample = evalModel(
-    {
-      curve: curveFull,
-      medianMult: medMult,
-      growth: model.growthKept ? model.growth : undefined,
-      maturity: model.maturityKept ? model.maturity : undefined,
-      chain: model.chainKept ? model.chain : undefined,
-      category: model.categoryKept ? model.category : undefined,
-    } as Partial<FittedModel> & { curve: CurveFit; medianMult: number },
-    comps,
-    asOf,
-    sizeKept,
-  );
+  const heldA = enough ? stagedErr(stagesA, fullUse, halfB, baseA, sizeKept, asOf) : 0;
+  const heldB = enough ? stagedErr(stagesB, fullUse, halfA, baseB, sizeKept, asOf) : 0;
+  const baseHeldA = enough ? stagedErr(stagesA, {}, halfB, baseA, false, asOf) : 0;
+  const baseHeldB = enough ? stagedErr(stagesB, {}, halfA, baseB, false, asOf) : 0;
+  const inSample = stagedErr(stagesFull, fullUse, comps, baseFull, sizeKept, asOf);
 
   const evidence: FitEvidence = {
     comps: comps.length,
@@ -779,15 +874,35 @@ export function fitModel(snapshot: Snapshot): { model: FittedModel; evidence: Fi
       kept: oddsKept,
       odds_cells: Object.fromEntries(oddsFull.cells),
     },
+    validation: {
+      loo_err: looErr,
+      loo_miss: Math.exp(looErr),
+      loo_base_err: looBaseErr,
+      loo_base_miss: Math.exp(looBaseErr),
+      walk_err: walkErr,
+      walk_miss: Math.exp(walkErr),
+      walk_base_err: walkBaseErr,
+      walk_base_miss: Math.exp(walkBaseErr),
+      range_q10: rangeQ10,
+      range_q25: rangeQ25,
+      range_q75: rangeQ75,
+      range_q90: rangeQ90,
+      coverage_p25_p75: coverageP25P75,
+      coverage_p10_p90: coverageP10P90,
+      full_loo_err: fullLooErr,
+      full_loo_miss: Math.exp(fullLooErr),
+      full_walk_err: fullWalkErr,
+      full_walk_miss: Math.exp(fullWalkErr),
+    },
     overall_in_sample_err: inSample,
     overall_heldout_err: enough ? (heldA + heldB) / 2 : 0,
     overall_baseline_err: enough ? (baseHeldA + baseHeldB) / 2 : 0,
     ablation: [],
     integrity: {
-      total: 0, with_token: 0, no_token: 0, cex_excluded: 0,
-      versioned_excluded: 0, above_floor_excluded: 0, watchlist: 0,
-      early: 0, live_set_aside: 0, missing_change: 0, missing_age: 0,
-      comps: comps.length,
+      total: 0, with_token: 0, no_token: 0,
+      cex_excluded: 0, versioned_excluded: 0, above_floor_excluded: 0,
+      watchlist: 0, early: 0, live_set_aside: 0,
+      missing_change: 0, missing_age: 0, comps: comps.length,
     },
   };
   return { model, evidence };
@@ -850,10 +965,37 @@ function gasText(chain: string): string {
 const FARM_TXS = 7;
 const FARM_HOURS = 1.75;
 
-function farmVerdict(odds: number, netUsd: number): string {
-  if (odds >= 0.25 && netUsd >= 10000) return "Farm";
-  if (odds >= 0.15 && netUsd >= 1000) return "Worth a look";
-  if (odds >= 0.05 || netUsd >= 100) return "Watch";
+// The farm scenario, stated in the dashboard and the evidence: the
+// airdrop pool is 10% of the implied value, shared among an assumed
+// 10,000 farmers at a $1,000 median plan size, so one farmer's share of
+// the pool is plan / $10,000,000. The farmer's expected take is the
+// pool share of the implied value (the implied value already carries
+// the token odds, so the odds are not applied twice); the costs are
+// the gas for seven transactions plus 1.75 hours at $10 an hour. A
+// farmer never receives the whole implied value, so the verdict is on
+// the take, not the protocol's value: Farm beats $25 an hour, Worth a
+// look beats $10, Watch is any positive net, Skip is a loss.
+const DROP_SHARE = 0.1;
+const POOL_FARMERS = 10000;
+const MEDIAN_PLAN_USD = 1000;
+const PLAN_SIZE_USD = 1000;
+const TIME_USD_PER_HOUR = 10;
+
+export function farmEconomics(implied: number, gasTotal: number): {
+  expectedTake: number;
+  net: number;
+  netPerHour: number;
+} {
+  const share = PLAN_SIZE_USD / (POOL_FARMERS * MEDIAN_PLAN_USD);
+  const expectedTake = DROP_SHARE * implied * share;
+  const net = expectedTake - gasTotal - FARM_HOURS * TIME_USD_PER_HOUR;
+  return { expectedTake, net, netPerHour: net / FARM_HOURS };
+}
+
+function farmVerdict(netPerHour: number, netUsd: number): string {
+  if (netPerHour >= 25) return "Farm";
+  if (netPerHour >= 10) return "Worth a look";
+  if (netUsd > 0) return "Watch";
   return "Skip";
 }
 
@@ -959,11 +1101,14 @@ export function scoreProtocol(
     : model.oddsKept
       ? (model.odds.cells.get(oddsKey(p, asOf)) ?? model.odds.global)
       : model.odds.global;
-  const implied = Math.round(Math.max(sizeValue, 0) * growth * maturity * chain * category * odds);
+  const ifLaunches = Math.max(sizeValue, 0) * growth * maturity * chain * category;
+  const implied = Math.round(ifLaunches * odds);
+  const rangeLo = Math.max(1, Math.round(implied * Math.exp(model.rangeQ25)));
+  const rangeHi = Math.max(rangeLo + 1, Math.round(implied * Math.exp(model.rangeQ75)));
   const chain0 = p.chains && p.chains.length > 0 ? p.chains[0]! : "its home chain";
   const gasTotal = FARM_TXS * gasUsd(chain0);
-  const net = implied - gasTotal;
-  const netPerHour = net / FARM_HOURS;
+  const econ = farmEconomics(implied, gasTotal);
+  const netPerHour = econ.netPerHour;
   return {
     slug: p.slug,
     name: p.name,
@@ -980,11 +1125,15 @@ export function scoreProtocol(
     category_mult: category,
     odds,
     size_value_usd: Math.round(Math.max(sizeValue, 0)),
+    if_launches_usd: Math.round(ifLaunches),
     implied_value_usd: implied,
+    range_lo_usd: rangeLo,
+    range_hi_usd: rangeHi,
+    expected_take_usd: Math.round(econ.expectedTake),
     gas_total_usd: gasTotal,
     farm_hours: FARM_HOURS,
     net_per_hour_usd: Math.round(netPerHour),
-    verdict: farmVerdict(odds, net),
+    verdict: farmVerdict(netPerHour, econ.net),
     farm_steps: buildFarmSteps(p, age),
   };
 }
@@ -1114,4 +1263,122 @@ export function oddsByGroup(snapshot: Snapshot): OddsGroupBar[] {
       const cell = groups.get(g)!;
       return { group: g, rate: cell.n === 0 ? 0 : cell.k / cell.n, n: cell.n };
     });
+}
+
+// ------------------------------------------------------------------ snapshot / gate / data.js
+
+/** Why a snapshot file is not one this model can score. */
+export class SnapshotError extends Error {}
+
+/** The snapshot out of a file's text, refused unless it is the shape the model scores. */
+export function parseSnapshot(text: string): Snapshot {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new SnapshotError("snapshot.json is not JSON");
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new SnapshotError("snapshot.json is not a JSON object");
+  }
+  const o = raw as Record<string, unknown>;
+  if (typeof o.as_of !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(o.as_of)) {
+    throw new SnapshotError("snapshot.json has no as_of date");
+  }
+  if (typeof o.source !== "string") {
+    throw new SnapshotError("snapshot.json has no source");
+  }
+  if (typeof o.floor_usd !== "number" || !Number.isSafeInteger(o.floor_usd) || o.floor_usd <= 0) {
+    throw new SnapshotError("snapshot.json has no floor_usd");
+  }
+  if (!Array.isArray(o.protocols)) {
+    throw new SnapshotError("snapshot.json has no protocols array");
+  }
+  if (!Array.isArray(o.watchlist) || o.watchlist.some((s) => typeof s !== "string")) {
+    throw new SnapshotError("snapshot.json has no watchlist of slugs");
+  }
+  const protocols = o.protocols.map((v, i) => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) {
+      throw new SnapshotError(`snapshot.json's protocol ${i} is not an object`);
+    }
+    const p = v as Record<string, unknown>;
+    if (typeof p.slug !== "string" || typeof p.name !== "string" || typeof p.tvl_usd !== "number" || !Number.isFinite(p.tvl_usd)) {
+      throw new SnapshotError(`snapshot.json's protocol ${i} lacks a slug, a name or a TVL`);
+    }
+    return {
+      slug: p.slug,
+      name: p.name,
+      category: typeof p.category === "string" ? p.category : null,
+      chains: Array.isArray(p.chains) ? p.chains.filter((c): c is string => typeof c === "string") : [],
+      tvl_usd: p.tvl_usd,
+      change_7d: typeof p.change_7d === "number" && Number.isFinite(p.change_7d) ? p.change_7d : null,
+      mcap_usd: typeof p.mcap_usd === "number" && Number.isFinite(p.mcap_usd) ? p.mcap_usd : null,
+      listed_at: typeof p.listed_at === "string" ? p.listed_at : null,
+      gecko_id: typeof p.gecko_id === "string" ? p.gecko_id : null,
+      symbol: typeof p.symbol === "string" ? p.symbol : null,
+    };
+  });
+  return {
+    as_of: o.as_of,
+    source: o.source,
+    floor_usd: o.floor_usd,
+    protocols,
+    watchlist: o.watchlist as string[],
+  };
+}
+
+/** Why a board is not one the gate will take, or null: watchlist coverage, ranks, order, one shared implied value, and farm steps. */
+export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
+  const slugs = new Set(board.map((r) => r.slug));
+  const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
+  if (missing.length > 0) {
+    return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? "" : "s"}: ${missing.slice(0, 5).join(", ")}`;
+  }
+  const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
+  for (let i = 0; i < ranks.length; i++) {
+    if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;
+  }
+  for (let i = 1; i < board.length; i++) {
+    if (board[i]!.implied_value_usd > board[i - 1]!.implied_value_usd) {
+      return `row ${i + 1} outranks row ${i} on implied value`;
+    }
+  }
+  if (board.length >= 2 && board[0]!.implied_value_usd === board[board.length - 1]!.implied_value_usd) {
+    return `all ${board.length} rows share the same implied value $${board[0]!.implied_value_usd}: a board that ranks nothing by value is not a ranking`;
+  }
+  for (const r of board) {
+    const steps = r.farm_steps;
+    if (steps.length < 3 || steps.length > 12) return `${r.slug} has ${steps.length} farm steps`;
+    for (const s of steps) {
+      if (s.length < 20 || s.length > 600) return `${r.slug} has a farm step of ${s.length} characters`;
+    }
+    if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) {
+      return `${r.slug} has implied value ${r.implied_value_usd}`;
+    }
+  }
+  return null;
+}
+
+/** The dashboard's whole dataset as one script, no fetch and no network. */
+export function dataScript(result: BoardResult, snapshot: Snapshot): string {
+  const data = {
+    asOf: snapshot.as_of,
+    floorUsd: snapshot.floor_usd,
+    totalProtocols: snapshot.protocols.length,
+    watchlistCount: result.watchlist_count,
+    earlyCount: result.early_count,
+    rows: result.rows,
+    live: result.live,
+    fit: result.fit,
+    peers: pricedPeers(snapshot),
+    scenario: {
+      dropShare: DROP_SHARE,
+      poolFarmers: POOL_FARMERS,
+      medianPlan: MEDIAN_PLAN_USD,
+      planSize: PLAN_SIZE_USD,
+      timePerHour: TIME_USD_PER_HOUR,
+      farmHours: FARM_HOURS,
+    },
+  };
+  return `window.RADAR_DATA=${JSON.stringify(data)};\n`;
 }

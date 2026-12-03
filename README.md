@@ -1,77 +1,47 @@
-# sugdev-token-radar-01
+# Token Launch Radar — radar-4 model
 
-[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
-[![rank](https://make.fun/badge/token-radar-01/aguz86/sugdev-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
-[![reward](https://make.fun/badge/token-radar-01/aguz86/sugdev-token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+Which protocol is worth farming next? Every protocol in the snapshot that
+records no token is ranked by an implied value fitted from the snapshot's
+own figures: its TVL, its seven-day growth, how long it has run with no
+token, how many chains it spans and what it does. No hand-kept list of
+names, no network, no model calls.
 
-A token launch radar that ranks 226 pre-token protocols by expected
-implied value, each with a six-step farm plan and a costed verdict.
+## What this entry does
+
+- `lib/model.ts` fits the model on the sealed snapshot and scores the board:
+  a log size curve (market cap on TVL) over the 128 priced peers, then
+  growth, maturity, chain and category terms, each kept only when it lowers
+  the held-out miss on both halves of the peers, and token odds from the
+  peers' own record (business line and age band, shrunk toward the global
+  rate). Every row prints a P25–P75 range from the size curve's
+  leave-one-out residuals.
+- `dashboard/` is a static page, no framework and no network. It shows the
+  board, the out-of-sample evidence tables, the size curve over the priced
+  peers, a detail view per protocol and a live-token tab.
+- `screenshots/` holds three real renders of the dashboard at 1440×900: the
+  board, one protocol's detail view, and the watchlist filter.
+- `main.ts` writes `board.json`, `data.js`, `evidence.json`, copies the
+  dashboard and the screenshots, and writes `dossier.json` with the vendored
+  make.fun library (`vendor/makefun-board.ts`, copied byte for byte from the
+  kit). The output directory itself is never removed, only its entries.
 
 ## Run it
 
-```sh
-MAKEFUN_OUTPUT_DIR=out node main.ts --input input/snapshot.json
+```
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 ```
 
-Without `--input` it reads `$MAKEFUN_INPUT_DIR/snapshot.json`, falling
-back to `/input/snapshot.json`, and without `MAKEFUN_OUTPUT_DIR` it
-writes `/output`. Node 22 or later, standard library only, no network.
-The run is deterministic: the same snapshot bytes always produce the
-same output bytes.
+Node 22, standard library only. Running it twice writes the same bytes.
 
-## The model (radar-3)
+## The farm scenario
 
-`implied = round(size curve (TVL) × growth × maturity × chain × category × odds)`
+The airdrop pool is 10% of the implied value, shared among an assumed
+10,000 farmers at a $1,000 median plan; the costs are 7 transactions of gas
+plus 1.75 hours at $10 an hour. Farm beats $25 an hour, Worth a look beats
+$10 an hour. A farmer never receives the whole implied value.
 
-Every term is fitted on the snapshot's priced peers — the protocols
-that already record a token with a market cap — and kept only when it
-beats a flat baseline on two held-out halves:
+## What this board does not do
 
-- **Size curve** — log market cap regressed on log TVL. The market
-  value a launch would have if the protocol's size alone decided it.
-- **Growth** — the leftover log value regressed on the seven-day TVL
-  change, rises and falls fitted apart.
-- **Maturity** — the leftover log value by age band: young protocols
-  are unproven, the middle bands are at their ripest, old protocols
-  that never launched are discounted again.
-- **Chain** — the leftover log value by chain count.
-- **Category** — the leftover log value by business line: token-native
-  lines score highest, bridges and chains lowest.
-- **Odds** — the share of peer protocols that record a token, in the
-  same business line and age band, shrunk toward the overall rate when
-  the cell is small. The implied value is the expected value: what a
-  launch would be worth times how likely one is.
-
-A term that does not beat the flat baseline out of sample on both
-halves is dropped to 1.00, and the evidence says so. The fitted values,
-the held-out errors, the ablation and the integrity strip are printed
-in the dashboard and in `dashboard/evidence.json` in the output, with
-the numbers the run computed.
-
-## The board
-
-226 rows: the whole 40-protocol watchlist plus 186 early finds — pre-token
-protocols below the $50M floor that are not exchanges and not versioned
-renames. That is the honest maximum the snapshot supports. The 24 largest
-live tokens are set aside in their own view, not ranked — they are also
-the priced peers the model is fitted on.
-
-Each row carries the fitted breakdown, the token odds, and a costed
-farm verdict: the plan spends about 7 transactions and 1.75 hours, so
-net per hour is the implied value minus the gas, divided by the hours.
-Farm when the odds are at least 0.25 and the net is at least $10,000;
-Worth a look at odds 0.15 and net $1,000; Watch at odds 0.05 or net
-$100; Skip otherwise. The bands are this entry's own judgement, stated
-in the dashboard so they can be argued with.
-
-## What it is not
-
-An implied value is this entry's own claim about what a launch would be
-worth if the protocol's record stayed as it is — never a prediction that
-a token will be issued, or when. The odds are a rate over past peers,
-not a promise about any one protocol. A protocol is described as
-recording no token, never as having none.
-
----
-
-<sub>Entered on [make.fun](https://make.fun/?ref=xr3sn67h&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
+It never says a token will be issued, or when. It never claims a protocol
+has no token: the snapshot records no token, which is DefiLlama's record,
+not proof. It never ranks by TVL alone.

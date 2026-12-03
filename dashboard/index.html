@@ -1,215 +1,141 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar</title>
+<title>Token Launch Radar — which protocol is worth farming next?</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="hero">
-  <p class="kicker">TOKEN LAUNCH RADAR &middot; RADAR-3 MODEL</p>
+  <p class="eyebrow">Token Launch Radar &middot; radar-4 model &middot; fitted on this snapshot</p>
   <h1>Which protocol is worth farming next?</h1>
-  <p class="lede">Every protocol below records no token yet. Each is ranked by
-  an expected value fitted from the snapshot's own priced peers &mdash; a
-  size curve of market cap against TVL, one multiplier per term, and the
-  odds that a protocol like it ever launches &mdash; never from a hand-kept
-  list of names. Every term was kept only after beating a flat baseline
-  on two held-out halves.</p>
-  <p class="meta" id="boardMeta">Loading the snapshot&hellip;</p>
+  <p class="lede">Every protocol below records no token yet. Each is ranked by an implied
+  value fitted from the snapshot&rsquo;s own figures &mdash; its TVL, growth, age,
+  chains and business line &mdash; never from a hand-kept list of names. The
+  implied value is this entry&rsquo;s claim, not make.fun&rsquo;s; the board never
+  says a token will launch.</p>
+  <p class="meta" id="meta">Snapshot 2026-11-14 &middot; 758 protocols &middot; 40 on the watchlist &middot; 226 rows ranked.</p>
 </header>
-
 <main>
-  <section class="fit" aria-label="How the model was fitted">
-    <h2>How each term was fitted</h2>
-    <p>The priced peers are the protocols in this snapshot that already
-    record a token with a market cap. Each term is fitted on them, tested
-    on halves it never saw, and dropped when it cannot beat doing
-    nothing. The numbers below are the run's own evidence, not a claim
-    written by hand.</p>
-    <table>
-      <thead>
-        <tr><th>Term</th><th>Fitted value</th><th class="num">Held-out error A</th><th class="num">Baseline A</th><th class="num">Held-out error B</th><th class="num">Baseline B</th><th>Kept?</th></tr>
-      </thead>
-      <tbody id="fitBody"></tbody>
-    </table>
-    <p class="count" id="fitSummary"></p>
+  <section class="cards" id="cards" aria-label="Headline validation"></section>
+
+  <section class="evidence" aria-label="Out-of-sample evidence">
+    <h2>Out-of-sample evidence</h2>
+    <p class="sub">A term is kept only if it lowers the held-out miss on both halves; leave-one-out and walk-forward are shown beside it.</p>
+    <div class="tables">
+      <table id="term-table">
+        <thead><tr>
+          <th>Term, added in order</th><th>Half A</th><th>Half B</th>
+          <th>Leave-one-out</th><th>Walk-forward</th><th>Kept</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <table id="odds-table">
+        <thead><tr>
+          <th>Token odds</th><th>Half A Brier</th><th>Half B Brier</th><th>Kept</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="sub" id="range-note"></p>
   </section>
 
-  <section class="integrity" aria-label="Integrity strip">
-    <h2>What was set aside, and why</h2>
-    <p>Nothing on the board is hidden. The strip below counts every
-    protocol the snapshot holds and where each one went.</p>
-    <dl class="strip" id="stripBody"></dl>
-  </section>
-
-  <section class="figures" aria-label="Figures">
-    <h2>Figures from the board</h2>
-    <p>Drawn by the program from the numbers it computed, so they can
-    never go stale. They are figures, not photographs of this page.</p>
-    <figure>
-      <img src="../screenshots/1-board-chart.png" alt="Bar chart of the top ten protocols by implied value">
-      <figcaption>Top ten by implied value.</figcaption>
-    </figure>
-    <figure>
-      <img src="../screenshots/2-size-curve.png" alt="Scatter of priced peers, market cap against TVL, with the fitted size curve">
-      <figcaption>Each dot is one priced peer. The line is the fitted size curve.</figcaption>
-    </figure>
-    <figure>
-      <img src="../screenshots/3-odds.png" alt="Bar chart of token odds by business line">
-      <figcaption>Share of peer protocols that record a token, by business line.</figcaption>
-    </figure>
-  </section>
-
-  <section class="controls" aria-label="Board controls">
-    <label>Search
-      <input id="q" type="search" placeholder="Protocol name or slug&hellip;" autocomplete="off">
-    </label>
-    <label>Category
-      <select id="catFilter"><option value="">All categories</option></select>
-    </label>
-    <label>Chain
-      <select id="chainFilter"><option value="">All chains</option></select>
-    </label>
-    <label>Group
-      <select id="groupFilter">
+  <section class="board" aria-label="Ranked board">
+    <h2>Ranked board</h2>
+    <div class="controls">
+      <label>Search <input id="q" type="search" placeholder="Protocol name or slug&hellip;" autocomplete="off"></label>
+      <label>Group <select id="group">
         <option value="all">All 226 rows</option>
-        <option value="watchlist">Watchlist only</option>
-        <option value="early">Early finds only</option>
-        <option value="live">Live tokens (separate)</option>
-      </select>
-    </label>
-    <label>Sort by
-      <select id="sortBy">
-        <option value="value">Implied value</option>
+        <option value="watchlist">Watchlist</option>
+        <option value="early">Early, below the floor</option>
+        <option value="farm">Farm</option>
+        <option value="look">Worth a look</option>
+        <option value="watch">Watch</option>
+        <option value="skip">Skip</option>
+      </select></label>
+      <label>Category <select id="category"><option value="">All categories</option></select></label>
+      <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+      <label>Sort by <select id="sort">
+        <option value="implied">Implied value</option>
         <option value="tvl">TVL</option>
-        <option value="growth">7-day change</option>
-        <option value="age">Age</option>
         <option value="odds">Token odds</option>
         <option value="net">Net per hour</option>
-        <option value="name">Name A&ndash;Z</option>
-      </select>
-    </label>
-  </section>
-
-  <section class="detail" id="detail" hidden>
-    <div class="detail-head">
-      <h2 id="detailName"></h2>
-      <button id="detailClose" type="button">Close &times;</button>
+        <option value="age">Age</option>
+      </select></label>
+      <button id="csv" type="button">CSV</button>
+      <button id="json" type="button">JSON</button>
     </div>
-    <div id="detailBody"></div>
-  </section>
-
-  <section class="board">
-    <table>
-      <thead>
-        <tr>
-          <th class="num">#</th>
-          <th>Protocol</th>
-          <th>Category</th>
-          <th>Chains</th>
-          <th class="num">TVL</th>
-          <th class="num">7d</th>
-          <th class="num">Age</th>
-          <th class="num">Odds</th>
-          <th class="num">Implied value</th>
-          <th>Verdict</th>
-        </tr>
-      </thead>
-      <tbody id="boardBody"></tbody>
+    <div class="scenario">
+      <span>Farm scenario:</span>
+      <label>Plan size <select id="plan">
+        <option value="250">$250</option>
+        <option value="1000" selected>$1,000</option>
+        <option value="10000">$10,000</option>
+      </select></label>
+      <label>Drop share <select id="drop">
+        <option value="0.035">3.5%</option>
+        <option value="0.07">7%</option>
+        <option value="0.10" selected>10%</option>
+        <option value="0.20">20%</option>
+      </select></label>
+      <span id="scenario-note"></span>
+    </div>
+    <p class="count" id="count"></p>
+    <table id="board-table">
+      <thead><tr>
+        <th>#</th><th>Protocol</th><th>TVL</th><th>7D</th><th>Age</th>
+        <th>Token odds</th><th>If it launches</th><th>Implied value &middot; P25&ndash;P75</th>
+        <th>Verdict &middot; Net / hour</th>
+      </tr></thead>
+      <tbody></tbody>
     </table>
-    <p class="count" id="boardCount"></p>
   </section>
 
-  <section class="live" id="liveSection" hidden>
+  <section class="accounting" aria-label="Protocol accounting">
+    <h2>Protocol accounting</h2>
+    <p class="sub" id="accounting-sub">All 758 snapshot protocols in exactly one group.</p>
+    <div class="bar" id="accounting-bar"></div>
+    <ul class="legend" id="accounting-legend"></ul>
+    <p class="checks" id="checks"></p>
+  </section>
+
+  <section class="curve" aria-label="Size curve">
+    <h2>The size curve, over the priced peers</h2>
+    <p class="sub" id="curve-note"></p>
+    <svg id="curve-svg" viewBox="0 0 720 260" role="img" aria-label="Log market cap against log TVL for the 128 priced peers, with the fitted line"></svg>
+  </section>
+
+  <section class="detail" id="detail" aria-label="Protocol detail" hidden>
+    <h2 id="detail-title">Protocol detail</h2>
+    <div id="detail-body"></div>
+  </section>
+
+  <section class="live" aria-label="Protocols that already trade">
     <h2>Live tokens, set aside</h2>
-    <p>These protocols already record a token, so they are not ranked on the
-    board. The 24 largest by market cap are listed here so the reader can
-    tell at a glance what the radar leaves out &mdash; and why. They are
-    also the priced peers the model is fitted on.</p>
-    <table>
-      <thead>
-        <tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th></tr>
-      </thead>
-      <tbody id="liveBody"></tbody>
+    <p class="sub">The 24 largest protocols that already record a token. They are the
+    priced peers the curve is fitted on, shown here so the board&rsquo;s
+    comparisons can be checked &mdash; they are never ranked as pre-token.</p>
+    <table id="live-table">
+      <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th></tr></thead>
+      <tbody></tbody>
     </table>
   </section>
 
-  <section class="model">
-    <h2>How the implied value is fitted</h2>
-    <p><code>implied = round(size curve (TVL) &times; growth &times; maturity &times; chain &times; category &times; odds)</code></p>
-    <ul>
-      <li><strong>Size curve</strong> &mdash; log market cap regressed on log
-      TVL over the priced peers. The market value a launch would have if
-      the protocol's size alone decided it.</li>
-      <li><strong>Growth</strong> &mdash; the leftover log value regressed on
-      the seven-day TVL change, rises and falls fitted apart.</li>
-      <li><strong>Maturity</strong> &mdash; the leftover log value by age
-      band: young protocols are unproven, the middle bands are at their
-      ripest, old protocols that never launched are discounted again.</li>
-      <li><strong>Chain</strong> &mdash; the leftover log value by chain
-      count: each extra chain adds a little, up to five.</li>
-      <li><strong>Category</strong> &mdash; the leftover log value by
-      business line: token-native lines score highest, bridges and chains
-      lowest.</li>
-      <li><strong>Odds</strong> &mdash; the share of peer protocols that
-      record a token, in the same business line and age band, shrunk
-      toward the overall rate when the cell is small. The implied value
-      is the expected value: what a launch would be worth times how
-      likely one is.</li>
-    </ul>
-    <h3>Farm verdicts, costed</h3>
-    <p>Each row carries a verdict on what the farm is worth after gas. A
-    plan spends about 7 transactions and 1.75 hours. Net per hour is the
-    implied value minus the gas, divided by the hours. Farm when the odds
-    are at least 0.25 and the net is at least $10,000; Worth a look at
-    odds 0.15 and net $1,000; Watch at odds 0.05 or net $100; Skip
-    otherwise. The bands are this entry's own judgement, stated here so
-    they can be argued with.</p>
-    <h3>Try the model yourself</h3>
-    <p class="hint">Change any figure and the sandbox re-ranks with the same
-    fitted arithmetic the board uses. Nothing here is sent anywhere.</p>
-    <form class="sandbox" id="sandbox">
-      <label>TVL (USD)
-        <input id="sbTvl" type="number" min="0" step="1000000" value="100000000">
-      </label>
-      <label>7-day change (%)
-        <input id="sbChange" type="number" step="0.1" value="12.5">
-      </label>
-      <label>Age (days)
-        <input id="sbAge" type="number" min="0" step="1" value="400">
-      </label>
-      <label>Chains
-        <input id="sbChains" type="number" min="1" max="20" step="1" value="3">
-      </label>
-      <label>Category
-        <select id="sbCategory">
-          <option>Dexs</option>
-          <option>Lending</option>
-          <option>Yield</option>
-          <option>Derivatives</option>
-          <option>Liquid Staking</option>
-          <option>Risk Curators</option>
-          <option>RWA</option>
-          <option>Bridge</option>
-          <option>Chain</option>
-          <option>Other</option>
-        </select>
-      </label>
-      <p class="sandbox-out">Implied value: <strong id="sbOut">&mdash;</strong></p>
-      <p class="sandbox-out">Token odds: <strong id="sbOdds">&mdash;</strong></p>
-    </form>
+  <section class="method" aria-label="How this radar works">
+    <h2>How this radar works</h2>
+    <div id="method-body"></div>
   </section>
 </main>
-
 <footer>
-  <p>Snapshot figures only. An implied value is this entry's own claim about
-  what a launch would be worth if the protocol's record stayed as it is &mdash;
-  never a prediction that a token will be issued, or when. A protocol is
-  described as recording no token, never as having none. The odds are a
-  rate over past peers, not a promise about any one protocol.</p>
+  <p>Source: DefiLlama protocol list, fetched once and sealed as
+  <span id="source-note">snapshot 2026-11-14</span>. No network, no model
+  calls: this page renders from the snapshot alone, and running the program
+  twice writes the same bytes. An implied value is this entry&rsquo;s claim
+  about what a launch would be worth if the protocol&rsquo;s record stayed as
+  it is &mdash; it is not a prediction that a token will be issued, or when.
+  The full evidence, in prose: <a href="evidence.md">evidence.md</a>.</p>
 </footer>
-
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>

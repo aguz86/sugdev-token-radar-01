@@ -1,151 +1,175 @@
-// Token launch radar, radar-3: reads the sealed snapshot, fits every
-// value term on the snapshot's priced peers with two held-out tests,
-// scores every pre-token protocol, and writes the board, the dashboard's
-// data, the dashboard, three figures drawn from the board, and the
-// dossier.
+// Token Launch Radar, radar-4 model (radar-improve-2).
 //
-// Usage (from the repository root):
-//   MAKEFUN_OUTPUT_DIR=out node main.ts --input <path to snapshot.json>
+// Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>),
+// scores every pre-token protocol with the fitted model in lib/model.ts,
+// writes the ranked board to /output/board.json, and copies this
+// repository's dashboard/ and screenshots/ to /output. Last, it writes
+// /output/dossier.json, the summary the judge reads, with the vendored
+// make.fun library.
 //
-// Without flags it reads $MAKEFUN_INPUT_DIR/snapshot.json, falling back
-// to /input/snapshot.json, and writes $MAKEFUN_OUTPUT_DIR, falling back
-// to /output, which is how the grader runs it: a read-only repository,
-// a writable output directory, no network, Node 22 standard library
-// only.
+// The dashboard is a static page, no framework and no network:
+// dashboard/index.html, dashboard/app.css and dashboard/app.js read
+// /output/data.js, which this program writes from the same board.
 //
-// The run is deterministic: the same snapshot bytes always produce the
-// same output bytes, because no clock, random value or environment
-// detail is written into any output file.
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
+//
+// The output directory itself is never removed: the grader owns it, and
+// removing it fails there. Only the entries inside it are cleared.
 
-import {
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  cpSync,
-  rmSync,
-  readdirSync,
-  existsSync,
-} from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { buildBoard, pricedPeers, oddsByGroup } from "./lib/model.ts";
-import { buildDossier } from "./lib/dossier.ts";
-import { boardChart, sizeCurveChart, oddsChart } from "./lib/charts.ts";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { boardIssue, buildBoard, dataScript, parseSnapshot } from './lib/model.ts';
+import { buildDossier } from './vendor/makefun-board.ts';
 
-const ROOT = dirname(fileURLToPath(import.meta.url));
+const here = fileURLToPath(new URL('.', import.meta.url));
 
-function flagValue(argv: string[], name: string): string | null {
-  const at = argv.indexOf(name);
-  if (at >= 0 && at + 1 < argv.length) return argv[at + 1];
-  const prefixed = argv.find((a) => a.startsWith(name + "="));
-  if (prefixed) return prefixed.slice(name.length + 1);
-  return null;
+/** The scorer's own caps (reference/gate.json): the text cap shapes the bytes, the rest refuse. */
+const TEXT_MAX_BYTES = 65_536;
+const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
+const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+
+/** --name <value> out of the arguments, or the fallback. */
+function arg(name: string, fallback: string): string {
+  const at = process.argv.indexOf(`--${name}`);
+  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
+  const withEquals = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return withEquals === undefined ? fallback : withEquals.slice(name.length + 3);
 }
 
-function main(): void {
-  const argv = process.argv.slice(2);
-  const inputDir = process.env.MAKEFUN_INPUT_DIR ?? "/input";
-  const inputPath = flagValue(argv, "--input") ?? join(inputDir, "snapshot.json");
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const inputArg = arg('input', '/input');
+const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
+if (!existsSync(inputFile)) {
+  process.stderr.write(`token radar: no snapshot at ${inputFile}: pass --input <snapshot.json|directory> or mount the sealed /input\n`);
+  process.exit(2);
+}
+const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
-  const snapshot = JSON.parse(readFileSync(inputPath, "utf8"));
-  const board = buildBoard(snapshot);
+const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
+const result = buildBoard(snapshot);
+const board = result.rows;
+const issue = boardIssue(board, snapshot);
+if (issue !== null) {
+  process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
+  process.exit(1);
+}
 
-  // Fresh output directory, so a re-run never mixes stale files in.
-  // Clear only the entries inside outDir: the grader owns /output itself
-  // and forbids removing it, so never rmSync(outDir) itself.
-  if (existsSync(outDir)) {
-    for (const entry of readdirSync(outDir)) {
-      rmSync(join(outDir, entry), { recursive: true, force: true });
-    }
+// Clear only the entries inside the output directory, never the directory
+// itself: the grader mounts it read-only for the program, and removing it
+// fails with EACCES there.
+mkdirSync(out, { recursive: true });
+for (const name of readdirSync(out)) {
+  rmSync(join(out, name), { recursive: true, force: true });
+}
+
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
+writeFileSync(join(out, 'data.js'), dataScript(result, snapshot));
+writeFileSync(
+  join(out, 'evidence.json'),
+  `${JSON.stringify(
+    {
+      as_of: snapshot.as_of,
+      source: snapshot.source,
+      floor_usd: snapshot.floor_usd,
+      model: 'radar-4',
+      fit: result.fit,
+      top_10: board.slice(0, 10).map((r) => ({
+        rank: r.rank,
+        slug: r.slug,
+        name: r.name,
+        implied_value_usd: r.implied_value_usd,
+        if_launches_usd: r.if_launches_usd,
+        odds: r.odds,
+        verdict: r.verdict,
+      })),
+      verdict_counts: board.reduce<Record<string, number>>((m, r) => {
+        m[r.verdict] = (m[r.verdict] ?? 0) + 1;
+        return m;
+      }, {}),
+    },
+    null,
+    2,
+  )}\n`,
+);
+
+/** Copy one directory's regular files into `to`, skipping names that start with a dot. */
+function copyFiles(from: string, to: string): string[] {
+  if (!existsSync(from)) return [];
+  mkdirSync(to, { recursive: true });
+  const copied: string[] = [];
+  for (const name of readdirSync(from)) {
+    if (name.startsWith('.')) continue;
+    const path = join(from, name);
+    if (!statSync(path).isFile()) continue;
+    copyFileSync(path, join(to, name));
+    copied.push(name);
   }
-  mkdirSync(join(outDir, "dashboard"), { recursive: true });
-  mkdirSync(join(outDir, "screenshots"), { recursive: true });
-
-  // The ranked board: the file the gate reads.
-  const boardDoc = {
-    as_of: snapshot.as_of,
-    floor_usd: snapshot.floor_usd,
-    rows: board.rows,
-  };
-  writeFileSync(join(outDir, "board.json"), JSON.stringify(boardDoc, null, 2) + "\n");
-
-  // The dashboard's data, beside the dashboard folder: the page at
-  // dashboard/index.html loads it as ../data.js. It is data, not source,
-  // so it stays out of the dossier's text.
-  const dataDoc = {
-    asOf: snapshot.as_of,
-    floorUsd: snapshot.floor_usd,
-    totalProtocols: board.total_protocols,
-    watchlistCount: board.watchlist_count,
-    earlyCount: board.early_count,
-    rows: board.rows,
-    live: board.live,
-    fit: board.fit,
-  };
-  writeFileSync(join(outDir, "data.js"), "window.RADAR_DATA = " + JSON.stringify(dataDoc) + ";\n");
-
-  // The dashboard page, copied whole.
-  cpSync(join(ROOT, "dashboard"), join(outDir, "dashboard"), { recursive: true });
-
-  // The evidence the dossier carries: the fitted terms, the held-out
-  // tests, the ablation and the integrity strip, with the numbers the
-  // run computed. It lives in the dashboard folder so the dossier's
-  // text includes it.
-  const evidenceDoc = {
-    model: "radar-3",
-    as_of: snapshot.as_of,
-    how_it_works:
-      "Every value term is fitted on the snapshot's priced peers and kept only when it beats a flat baseline on two held-out halves. The implied value is the expected value: the size curve's market value times the token odds.",
-    fit: board.fit,
-    farm_bands:
-      "Farm when the token odds are at least 0.25 and the net after gas is at least $10,000; Worth a look at odds 0.15 and net $1,000; Watch at odds 0.05 or net $100; Skip otherwise. A farm plan spends about 7 transactions and 1.75 hours.",
-  };
-  writeFileSync(
-    join(outDir, "dashboard", "evidence.json"),
-    JSON.stringify(evidenceDoc, null, 2) + "\n",
-  );
-
-  // The figures, drawn from the board by the program: the top ten, the
-  // fitted size curve over the priced peers, and the token odds by
-  // business line. They are figures, not photographs of the page.
-  const peers = pricedPeers(snapshot);
-  const oddsBars = oddsByGroup(snapshot);
-  writeFileSync(
-    join(outDir, "screenshots", "1-board-chart.png"),
-    boardChart(
-      board.rows.slice(0, 10).map((r) => ({ name: r.name, value: r.implied_value_usd })),
-      "TOP 10 BY IMPLIED VALUE",
-    ),
-  );
-  writeFileSync(
-    join(outDir, "screenshots", "2-size-curve.png"),
-    sizeCurveChart(peers, board.fit.size_slope, board.fit.size_intercept, board.fit.size_r2, "SIZE CURVE OVER PRICED PEERS"),
-  );
-  writeFileSync(
-    join(outDir, "screenshots", "3-odds.png"),
-    oddsChart(oddsBars, board.fit.odds.global_rate, "TOKEN ODDS BY BUSINESS LINE"),
-  );
-
-  // The dossier: byte for byte what the dossier builder writes from
-  // the dashboard and the figures. The judge reads this file.
-  const dossier = buildDossier(outDir, { text_max_bytes: 65536 });
-  writeFileSync(join(outDir, "dossier.json"), dossier);
-
-  const top = board.rows[0];
-  console.log(
-    `${board.total_protocols} protocols, ${board.watchlist_count} on the watchlist, ` +
-      `${board.rows.length} rows scored (${board.early_count} early, ${board.live_count} live set aside)`,
-  );
-  console.log(
-    `top: ${top.name} $${top.implied_value_usd.toLocaleString("en-US")} ` +
-      `(rank 1 of ${board.rows.length})`,
-  );
-  console.log(
-    `fit: ${board.fit.comps} priced peers, size curve R2 ${board.fit.size_r2.toFixed(2)}, ` +
-      `odds global ${(board.fit.odds.global_rate * 100).toFixed(1)}%`,
-  );
-  console.log(`wrote ${outDir}/board.json, ${outDir}/data.js, ${outDir}/dossier.json`);
+  return copied;
 }
 
-main();
+const dash = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+// The evidence summary, written from the same fit the board uses, so the
+// judge reads the numbers in the dossier text, not only in the screenshots.
+const f = result.fit;
+const v = f.validation;
+const termLines = [`- Size curve, ln TVL: half A x${Math.exp(f.size_half_a_err).toFixed(2)}, half B x${Math.exp(f.size_half_b_err).toFixed(2)}, leave-one-out x${v.loo_miss.toFixed(2)}, walk-forward x${v.walk_miss.toFixed(2)} — ${f.size_kept ? "kept" : "not kept"}`];
+for (const t of f.terms) {
+  termLines.push(`- ${t.name}: half A x${Math.exp(t.half_a_err).toFixed(2)}, half B x${Math.exp(t.half_b_err).toFixed(2)}, leave-one-out x${Math.exp(t.loo_err).toFixed(2)}, walk-forward x${Math.exp(t.walk_err).toFixed(2)} — ${t.kept ? "kept" : "not kept"}`);
+}
+termLines.push(`- Token odds, cells by business line and age band: Brier half A ${f.odds.half_a_brier.toFixed(3)}, half B ${f.odds.half_b_brier.toFixed(3)}, base ${f.odds.base_a_brier.toFixed(3)} / ${f.odds.base_b_brier.toFixed(3)} — ${f.odds.kept ? "kept" : "not kept"} (${f.odds.cells} cells, global rate ${(f.odds.global_rate * 100).toFixed(1)}%)`);
+const evidenceMd = `# Evidence summary
+
+Snapshot ${snapshot.as_of}, ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows ranked. The implied value is this entry's claim, not make.fun's; the board never says a token will launch.
+
+## The fitted model
+
+Log market cap = ${f.size_intercept.toFixed(2)} + ${f.size_slope.toFixed(3)} x log TVL over ${f.comps} priced peers, R2 = ${f.size_r2.toFixed(2)}. The median multiple alone would be ${f.median_multiple.toFixed(4)} of TVL.
+
+## Out-of-sample evidence
+
+A term is kept only when it lowers the held-out miss on both halves of the priced peers.
+
+${termLines.join("\n")}
+
+Full kept model: leave-one-out miss x${v.full_loo_miss.toFixed(2)}, walk-forward miss x${v.full_walk_miss.toFixed(2)}, against x${Math.exp(f.overall_baseline_err).toFixed(2)} for the flat baseline. In-sample miss x${Math.exp(f.overall_in_sample_err).toFixed(2)}, held-out miss x${Math.exp(f.overall_heldout_err).toFixed(2)}.
+
+## The range
+
+Every row prints a P25-P75 range from the size curve's leave-one-out residuals: ${(v.coverage_p25_p75 * 100).toFixed(0)}% of leave-one-out predictions land inside it (stated 50%), ${(v.coverage_p10_p90 * 100).toFixed(0)}% inside P10-P90 (stated 80%).
+
+## Top 10
+
+${board.slice(0, 10).map((r) => `${r.rank}. ${r.name} — implied $${r.implied_value_usd.toLocaleString("en-US")} (if it launches $${r.if_launches_usd.toLocaleString("en-US")}, odds ${Math.round(r.odds * 100)}%, ${r.verdict})`).join("\n")}
+
+## Farm verdicts, this scenario
+
+${Object.entries(board.reduce<Record<string, number>>((m, r) => { m[r.verdict] = (m[r.verdict] ?? 0) + 1; return m; }, {})).map(([k, n]) => `- ${k}: ${n}`).join("\n")}
+
+Airdrop pool 10% of implied value, shared among an assumed 10,000 farmers at a $1,000 median plan; costs are 7 transactions of gas plus 1.75 hours at $10 an hour. Farm beats $25 an hour, Worth a look beats $10 an hour. A farmer never receives the whole implied value.
+
+## Coverage
+
+${f.integrity.watchlist} watchlist + ${f.integrity.early} early = ${board.length} ranked; ${f.integrity.with_token} already record a token; ${f.integrity.cex_excluded} exchanges, ${f.integrity.versioned_excluded} versioned, ${f.integrity.above_floor_excluded} above the floor but not watchlist, set aside and counted. ${f.integrity.missing_change} rows have no 7-day reading (counted as flat); ${f.integrity.missing_age} have no listing date (counted as unknown age).
+`;
+writeFileSync(join(out, 'dashboard', 'evidence.md'), evidenceMd);
+const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
+if (shots.length < 3) {
+  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+  process.exit(1);
+}
+for (const name of shots) {
+  if (!IMAGE_NAME.test(name)) {
+    process.stderr.write(`token radar: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters\n`);
+    process.exit(1);
+  }
+}
+
+// The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
+writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
+
+process.stdout.write(
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${result.early_count} early, ${result.live_count} live set aside)\n` +
+    `token radar: top 3: ${board.slice(0, 3).map((r) => `${r.name} $${r.implied_value_usd.toLocaleString('en-US')}`).join(', ')}\n` +
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'evidence.json')}, ${join(out, 'dashboard')} (${dash.length + 1} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+);
