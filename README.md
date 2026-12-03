@@ -1,5 +1,9 @@
 # Token Launch Radar — radar-4 model
 
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/aguz86/sugdev-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/aguz86/sugdev-token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
 Which protocol is worth farming next? Every protocol in the snapshot that
 records no token is ranked by an implied value fitted from the snapshot's
 own figures: its TVL, its seven-day growth, how long it has run with no
